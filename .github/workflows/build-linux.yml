@@ -1,0 +1,51 @@
+name: Build Linux
+
+# Gera o executavel do Orion Ampliador 4K para Linux
+# e publica como artifact para baixar pronto, sem precisar de Python.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "Orion Ampliador 4K.py"
+      - "logo.png"
+      - ".github/workflows/build-linux.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v4
+
+      - name: Instalar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar PyInstaller, Pillow e Tk
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk
+          python -m pip install --upgrade pyinstaller pillow
+
+      - name: Conferir sintaxe
+        run: python -m py_compile "Orion Ampliador 4K.py"
+
+      - name: Compilar executavel
+        run: >
+          python -m PyInstaller --onefile --windowed
+          --name "Orion Ampliador 4K"
+          "Orion Ampliador 4K.py"
+
+      - name: Empacotar executavel em tar.gz
+        run: |
+          cp logo.png "dist/logo.png"
+          tar -czf "Orion Ampliador 4K Linux.tar.gz" -C dist "Orion Ampliador 4K" logo.png
+
+      - name: Publicar executavel
+        uses: actions/upload-artifact@v4
+        with:
+          name: orion-ampliador-4k-linux
+          path: Orion Ampliador 4K Linux.tar.gz
+          if-no-files-found: error
