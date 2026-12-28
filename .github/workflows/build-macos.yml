@@ -1,0 +1,51 @@
+name: Build macOS
+
+# Gera o aplicativo do Orion Ampliador 4K para macOS (Apple Silicon)
+# e publica como artifact para baixar pronto, sem precisar de Python.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "Orion Ampliador 4K.py"
+      - "logo.png"
+      - ".github/workflows/build-macos.yml"
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v4
+
+      - name: Instalar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar PyInstaller e Pillow
+        run: python -m pip install --upgrade pyinstaller pillow
+
+      - name: Gerar icone .icns a partir do emblema
+        run: |
+          python -c "from PIL import Image; im = Image.open('logo.png').convert('RGBA'); im = im.resize((1024, 1024)); im.save('logo.icns')"
+
+      - name: Conferir sintaxe
+        run: python -m py_compile "Orion Ampliador 4K.py"
+
+      - name: Compilar aplicativo
+        run: >
+          python -m PyInstaller --windowed
+          --icon logo.icns
+          --name "Orion Ampliador 4K"
+          "Orion Ampliador 4K.py"
+
+      - name: Empacotar aplicativo em zip
+        run: ditto -c -k --keepParent "dist/Orion Ampliador 4K.app" "Orion Ampliador 4K macOS.zip"
+
+      - name: Publicar aplicativo
+        uses: actions/upload-artifact@v4
+        with:
+          name: orion-ampliador-4k-macos
+          path: Orion Ampliador 4K macOS.zip
+          if-no-files-found: error
