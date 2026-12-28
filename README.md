@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="logo.png" alt="Orion Ampliador 4K" width="160">
+  <img src="banner.png" alt="Orion Ampliador 4K — Amplie suas fotos com IA local, lote sem limite, até 8K" width="100%">
 </p>
-
-# Orion Ampliador 4K
 
 Ampliação de imagens com IA, **100% local no seu PC**. Sem limite de fotos,
 sem telemetria, sem upload: suas fotos nunca saem do computador.
