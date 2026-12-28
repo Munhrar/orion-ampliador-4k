@@ -1,6 +1,6 @@
 name: Publicar Release
 
-# Compila Windows, macOS e Linux e publica os tres na Release v1.0,
+# Compila Windows, macOS e Linux e publica os tres na Release v1.1,
 # com links publicos de download direto (sem precisar de login).
 on:
   workflow_dispatch:
@@ -87,13 +87,13 @@ jobs:
         with:
           path: pacotes
           merge-multiple: true
-      - name: Publicar Release v1.0
+      - name: Publicar Release v1.1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -lh pacotes
-          gh release create v1.0 pacotes/*.zip \
+          gh release create v1.1 pacotes/*.zip \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Orion Ampliador 4K v1.0" \
+            --title "Orion Ampliador 4K v1.1" \
             --notes "Ampliador de imagens com IA local (Real-ESRGAN): lote sem limite, ate 8K, paisagem/retrato, 5 temas e emblema Orion. Baixe o pacote do seu sistema: Windows, macOS ou Linux. Nada sai do seu computador." \
-          || gh release upload v1.0 pacotes/*.zip --repo "$GITHUB_REPOSITORY" --clobber
+          || gh release upload v1.1 pacotes/*.zip --repo "$GITHUB_REPOSITORY" --clobber
