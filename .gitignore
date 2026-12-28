@@ -1,0 +1,23 @@
+# Motores e modelos baixados pelo programa (grandes, nao vao para o Git)
+motores/
+
+# Configuracao local e estado do lote
+orion-ampliador-config.json
+.orion-estado.json
+relatorio-revisao.csv
+previa/
+
+# Python
+__pycache__/
+*.pyc
+
+# Build do PyInstaller
+build/
+dist/
+*.spec
+logo.ico
+
+# Sistema
+Thumbs.db
+Desktop.ini
+.DS_Store
