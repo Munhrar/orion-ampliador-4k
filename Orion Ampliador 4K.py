@@ -11,7 +11,7 @@ import argparse, csv, hashlib, json, math, os, platform, queue, shutil
 import subprocess, sys, threading, time, urllib.request, warnings, zipfile
 from pathlib import Path
 
-VERSAO = "28/12/2026 03:30"
+VERSAO = "28/12/2026 03:39"
 APP_NOME = "Orion Ampliador 4K"
 # No .exe (PyInstaller) os motores/config ficam ao lado do executavel,
 # nao na pasta temporaria de extracao.
@@ -21,6 +21,42 @@ MOTORES = BASE / "motores"
 MODELOS_PYTORCH = MOTORES / "modelos-pytorch"
 CONFIG_ARQ = BASE / "orion-ampliador-config.json"
 EXTENSOES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+# Subprocessos (motor ncnn, pip) nunca abrem janela de console propria.
+SEM_JANELA = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+def esconder_console_windows():
+    """Ao abrir a GUI com dois cliques, o Windows usa python.exe (console)
+    em vez de pythonw.exe e deixa uma janela preta vazia atras do app.
+    Se o console foi criado so para este processo (lista de processos
+    anexados == 1), esconde e libera. Se foi aberto de um terminal
+    (shell tambem anexado), nao mexe: o terminal e do usuario.
+    So e chamado no caminho GUI sem argumentos; a CLI (--ajuda etc.)
+    continua imprimindo normalmente."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+        hwnd = kernel32.GetConsoleWindow()
+        if not hwnd:
+            return  # pythonw / .exe --windowed: ja nao ha console
+        pids = (ctypes.c_ulong * 4)()
+        anexados = kernel32.GetConsoleProcessList(pids, 4)
+        if anexados != 1:
+            return  # aberto de um terminal: nao esconder o terminal
+        user32.ShowWindow(hwnd, 0)  # SW_HIDE
+        kernel32.FreeConsole()
+        # Sem console, print() quebraria: manda stdout/stderr pro nada.
+        try:
+            devnull = open(os.devnull, "w", encoding="utf-8", errors="ignore")
+            sys.stdout = devnull
+            sys.stderr = devnull
+        except Exception:
+            pass
+    except Exception:
+        pass
 
 # Fontes oficiais (verificadas em 27/12/2026)
 URL_NCNN = {
@@ -123,7 +159,8 @@ def garantir_pillow(log=lambda m: None):
     log("Instalando Pillow (biblioteca de imagem, pequena)...")
     try:
         subprocess.run([sys.executable, "-m", "pip", "install", "--user", "Pillow"],
-                       check=True, capture_output=True, text=True, timeout=600)
+                       check=True, capture_output=True, text=True, timeout=600,
+                       creationflags=SEM_JANELA)
     except Exception as e:
         log(f"Não consegui instalar o Pillow: {e}")
         return False
@@ -272,7 +309,8 @@ def instalar_gfpgan_pytorch(log):
              "--index-url", "https://download.pytorch.org/whl/cu121"],
             [sys.executable, "-m", "pip", "install", "--user", "gfpgan", "basicsr", "facexlib"]]
     for c in cmds:
-        p = subprocess.Popen(c, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        p = subprocess.Popen(c, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, creationflags=SEM_JANELA)
         for linha in p.stdout:
             log(linha.rstrip()[-160:])
         if p.wait() != 0:
@@ -480,7 +518,7 @@ class Processador:
             if str(motor).endswith(".py"):
                 cmd = [sys.executable] + cmd
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600,
-                               cwd=str(motor.parent))
+                               cwd=str(motor.parent), creationflags=SEM_JANELA)
             if r.returncode != 0 or not tmp.exists():
                 raise RuntimeError(f"motor falhou: {(r.stderr or r.stdout)[-300:]}")
             base = Image.open(tmp).convert("RGB")
@@ -4627,6 +4665,7 @@ TEMA_PADRAO = "Neon Espacial Orion"
 COR = dict(TEMAS[TEMA_PADRAO])  # paleta ativa; trocar_tema atualiza no lugar
 
 def gui():
+    esconder_console_windows()  # so a janela do app, sem console preto
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
     cfg = carregar_config()
