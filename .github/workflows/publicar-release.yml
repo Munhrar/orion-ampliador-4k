@@ -1,0 +1,99 @@
+name: Publicar Release
+
+# Compila Windows, macOS e Linux e publica os tres na Release v1.0,
+# com links publicos de download direto (sem precisar de login).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pyinstaller pillow
+      - run: |
+          python -c "from PIL import Image; im = Image.open('logo.png').convert('RGBA'); im.save('logo.ico', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+      - run: python -m py_compile "Orion Ampliador 4K.py"
+      - run: >
+          python -m PyInstaller --onefile --windowed
+          --icon logo.ico
+          --name "Orion Ampliador 4K"
+          "Orion Ampliador 4K.py"
+      - name: Empacotar Windows
+        shell: pwsh
+        run: Compress-Archive -Path "dist/Orion Ampliador 4K.exe" -DestinationPath "Orion-Ampliador-4K-Windows.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: Orion-Ampliador-4K-Windows.zip
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pyinstaller pillow
+      - run: |
+          python -c "from PIL import Image; im = Image.open('logo.png').convert('RGBA'); im = im.resize((1024, 1024)); im.save('logo.icns')"
+      - run: python -m py_compile "Orion Ampliador 4K.py"
+      - run: >
+          python -m PyInstaller --windowed
+          --icon logo.icns
+          --name "Orion Ampliador 4K"
+          "Orion Ampliador 4K.py"
+      - run: ditto -c -k --keepParent "dist/Orion Ampliador 4K.app" "Orion-Ampliador-4K-macOS.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: Orion-Ampliador-4K-macOS.zip
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk zip
+          python -m pip install --upgrade pyinstaller pillow
+      - run: python -m py_compile "Orion Ampliador 4K.py"
+      - run: >
+          python -m PyInstaller --onefile --windowed
+          --name "Orion Ampliador 4K"
+          "Orion Ampliador 4K.py"
+      - run: |
+          cp logo.png dist/logo.png
+          cd dist && zip "../Orion-Ampliador-4K-Linux.zip" "Orion Ampliador 4K" logo.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: Orion-Ampliador-4K-Linux.zip
+
+  release:
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: pacotes
+          merge-multiple: true
+      - name: Publicar Release v1.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -lh pacotes
+          gh release create v1.0 pacotes/*.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Orion Ampliador 4K v1.0" \
+            --notes "Ampliador de imagens com IA local (Real-ESRGAN): lote sem limite, ate 8K, paisagem/retrato, 5 temas e emblema Orion. Baixe o pacote do seu sistema: Windows, macOS ou Linux. Nada sai do seu computador." \
+          || gh release upload v1.0 pacotes/*.zip --repo "$GITHUB_REPOSITORY" --clobber
