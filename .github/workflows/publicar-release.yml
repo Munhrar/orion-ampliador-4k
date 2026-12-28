@@ -34,7 +34,7 @@ jobs:
           path: Orion-Ampliador-4K-Windows.zip
 
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
