@@ -11,7 +11,7 @@ import argparse, csv, hashlib, json, math, os, platform, queue, shutil
 import subprocess, sys, threading, time, urllib.request, warnings, zipfile
 from pathlib import Path
 
-VERSAO = "28/12/2026 03:39"
+VERSAO = "28/12/2026 10:50"
 APP_NOME = "Orion Ampliador 4K"
 # No .exe (PyInstaller) os motores/config ficam ao lado do executavel,
 # nao na pasta temporaria de extracao.
@@ -358,6 +358,98 @@ def detectar_tipo(caminho):
     return tipo, round(pontos, 3), (f"chapado={razao_chapado:.2f} cores={razao_cores:.2f} "
                                     f"saturação={sat:.2f} pontos={pontos:.2f}")
 
+
+# ---------------- Freya: modo automático ----------------
+def estimar_ruido(caminho):
+    """Ruído/compressão estimado 0..1: variação fina entre vizinhos numa
+    miniatura em cinza, descontando bordas fortes (detalhe de verdade)."""
+    pil = pillow()
+    if not pil:
+        return 0.0
+    Image, _, _ = pil
+    try:
+        im = Image.open(caminho).convert("L")
+    except Exception:
+        return 0.0
+    im.thumbnail((256, 256))
+    w, h = im.size
+    px = pixels(im)
+    # Ruído = MUITOS vizinhos com diferença fina/média espalhados pela
+    # foto inteira. Anime chapado tem pouquíssimos (só nas bordas).
+    ruidosos = total = 0
+    for y in range(h):
+        base = y * w
+        for x in range(w - 1):
+            d = abs(px[base + x] - px[base + x + 1])
+            total += 1
+            if 4 <= d <= 60:
+                ruidosos += 1
+    if not total:
+        return 0.0
+    return round(min((ruidosos / total) / 0.55, 1.0), 3)
+
+def decidir_freya(caminho, cfg):
+    """A Freya analisa a foto e decide tudo, foto a foto.
+    Retorna dict com as escolhas + motivos legíveis para tela/log."""
+    pil = pillow()
+    Image = pil[0] if pil else None
+    w = h = 0
+    if Image:
+        try:
+            with Image.open(caminho) as im0:
+                w, h = im0.size
+        except Exception:
+            pass
+    tipo, pontos, detalhes = detectar_tipo(caminho)
+    ruido = estimar_ruido(caminho)
+    lado = max(w, h)
+    motivos = []
+    # modelo
+    modelo = "Anime / desenho" if tipo == "anime" else "Foto real"
+    motivos.append(f"{'anime/desenho' if tipo=='anime' else 'foto real'} "
+                   f"(confiança {pontos:.2f})")
+    # orientação pela proporção real (nunca corta: fundo desfocado)
+    razao = (w / h) if h else 1.0
+    if razao >= 1.20:
+        orientacao = ORIENTACOES[1]  # Paisagem 16:9
+    elif razao <= 0.83:
+        orientacao = ORIENTACOES[2]  # Retrato 9:16
+    else:
+        orientacao = ORIENTACOES[0]  # Original
+    motivos.append(f"proporção {w}x{h} -> {orientacao.split(' (')[0]}")
+    preenchimento = PREENCHIMENTOS[0]
+    # resolução: 4K é o ponto certo; foto pequena e ruidosa vai a 2K
+    # para a IA não inventar artefato; já grande não precisa de IA.
+    if lado >= 3840:
+        resolucao, custom = "Personalizado (lado maior)", lado
+        orientacao = ORIENTACOES[0]
+        motivos.append("já é grande: mantém tamanho e proporção, sem IA")
+    elif tipo == "foto" and lado < 800 and ruido >= 0.45:
+        resolucao, custom = "2K / QHD (2560)", 2560
+        motivos.append("foto pequena e ruidosa: 2K para não inventar artefato")
+    else:
+        resolucao, custom = "4K (3840)", 3840
+        motivos.append("alvo 4K")
+    # ajustes finos
+    denoise = ruido >= 0.45
+    nitidez = 1.30 if tipo == "anime" else (1.15 if ruido < 0.45 else 1.05)
+    cor = 1.08 if tipo == "anime" else 1.04
+    contraste = 1.05
+    if denoise:
+        motivos.append(f"ruído {ruido:.2f}: limpeza antes da IA")
+    motivos.append(f"nitidez x{nitidez:.2f}, cor x{cor:.2f}")
+    gfpgan = bool(cfg.get("gfpgan")) and tipo == "foto"
+    return {"tipo": tipo, "pontos": pontos, "detalhes": detalhes,
+            "ruido": ruido, "largura": w, "altura": h,
+            "modelo": modelo, "resolucao": resolucao, "custom": custom,
+            "orientacao": orientacao, "preenchimento": preenchimento,
+            "gfpgan": gfpgan, "denoise": denoise, "nitidez": nitidez,
+            "cor": cor, "contraste": contraste, "motivos": motivos}
+
+def texto_decisao_freya(nome, d):
+    return (f"Freya decidiu em {nome}: " + "; ".join(d["motivos"]) +
+            f" | {d['resolucao']} • {d['orientacao']} • {d['modelo']}")
+
 # ---------------- tamanho final / enquadramento ----------------
 def tamanho_final(w, h, resolucao, custom, orientacao):
     """Retorna (largura, altura) exatas de saída."""
@@ -432,8 +524,11 @@ class Processador:
 
     def assinatura(self):
         c = self.cfg
-        return "|".join(str(c[k]) for k in ("resolucao", "custom", "orientacao",
+        base = "|".join(str(c[k]) for k in ("resolucao", "custom", "orientacao",
                         "preenchimento", "modelo", "formato", "gfpgan"))
+        # Freya desligada = assinatura antiga (lote anterior retoma igual);
+        # ligada muda a saída foto a foto, então entra na assinatura.
+        return base + "|freya" if c.get("freya") else base
 
     def coletar(self, entradas):
         """entradas: lista de pastas (inteiras, recursivo) e/ou arquivos.
@@ -496,24 +591,42 @@ class Processador:
         destino.parent.mkdir(parents=True, exist_ok=True)
         with Image.open(origem) as im0:
             w, h = im0.size
+        cfg = dict(self.cfg)
+        decisao = None
+        if cfg.get("freya"):
+            decisao = decidir_freya(origem, cfg)
+            cfg.update(resolucao=decisao["resolucao"], custom=decisao["custom"],
+                       orientacao=decisao["orientacao"],
+                       preenchimento=decisao["preenchimento"],
+                       modelo=decisao["modelo"], gfpgan=decisao["gfpgan"])
+            self.log(texto_decisao_freya(origem.name, decisao))
         # modelo: automático detecta sozinho, foto a foto
-        if self.cfg["modelo"].startswith("Automático"):
+        if decisao is not None:
+            tipo = decisao["tipo"]
+        elif cfg["modelo"].startswith("Automático"):
             tipo, pontos, detalhes = detectar_tipo(origem)
             self.log(f"Detectado: {origem.name} -> {'ANIME/desenho' if tipo=='anime' else 'FOTO real'} ({detalhes})")
-        elif self.cfg["modelo"].startswith("Anime"):
+        elif cfg["modelo"].startswith("Anime"):
             tipo = "anime"
         else:
             tipo = "foto"
         modelo_ncnn = "realesrgan-x4plus-anime" if tipo == "anime" else "realesrgan-x4plus"
-        alvo_w, alvo_h = tamanho_final(w, h, self.cfg["resolucao"], self.cfg["custom"],
-                                       self.cfg["orientacao"])
+        alvo_w, alvo_h = tamanho_final(w, h, cfg["resolucao"], cfg["custom"],
+                                       cfg["orientacao"])
         tmp = destino.with_suffix(".tmp.png")
+        entrada_ia = origem
+        tmp_in = destino.with_suffix(".tmp-in.png")
+        if decisao is not None and decisao["denoise"]:
+            _, ImageFilter, _ = pil
+            Image.open(origem).convert("RGB").filter(
+                ImageFilter.MedianFilter(3)).save(tmp_in, "PNG")
+            entrada_ia = tmp_in
         precisa_ia = max(w, h) < max(alvo_w, alvo_h)
         if precisa_ia:
             motor = caminho_motor()
             if not motor.exists():
                 raise RuntimeError("Motor não instalado. Clique em 'Instalar motores' primeiro.")
-            cmd = [str(motor), "-i", str(origem), "-o", str(tmp), "-n", modelo_ncnn,
+            cmd = [str(motor), "-i", str(entrada_ia), "-o", str(tmp), "-n", modelo_ncnn,
                    "-s", "4", "-t", "256", "-f", "png"]
             if str(motor).endswith(".py"):
                 cmd = [sys.executable] + cmd
@@ -524,24 +637,29 @@ class Processador:
             base = Image.open(tmp).convert("RGB")
         else:
             self.log(f"  {origem.name} já é grande ({w}x{h}); só ajustando enquadramento.")
-            base = Image.open(origem).convert("RGB")
-        if self.cfg.get("gfpgan") and tipo == "foto":
+            base = Image.open(entrada_ia).convert("RGB")
+        if cfg.get("gfpgan") and tipo == "foto":
             base = self.aplicar_gfpgan(base, origem.name)
         # tamanho exato + orientação/preenchimento (IA já rodou antes)
-        if self.cfg["orientacao"].startswith("Original"):
+        if cfg["orientacao"].startswith("Original"):
             final = base.resize((alvo_w, alvo_h), Image.LANCZOS)
         else:
-            final = enquadrar(base, alvo_w, alvo_h, self.cfg["preenchimento"])
+            final = enquadrar(base, alvo_w, alvo_h, cfg["preenchimento"])
+        if decisao is not None:
+            _, _, ImageEnhance = pil
+            final = ImageEnhance.Sharpness(final).enhance(decisao["nitidez"])
+            final = ImageEnhance.Color(final).enhance(decisao["cor"])
+            final = ImageEnhance.Contrast(final).enhance(decisao["contraste"])
         if destino.suffix.lower() == ".jpg":
             final.save(destino, "JPEG", quality=97, subsampling=0)
         else:
             final.save(destino, "PNG", optimize=True)
-        tmp.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True); tmp_in.unlink(missing_ok=True)
         # confere a ampliação em si (antes do enquadramento mudar a proporção)
         dif, ssim = conferir(origem, base)
         suspeita = ssim < 0.55 or dif > 28
         self.log(f"  ✓ {origem.name} {w}x{h} -> {alvo_w}x{alvo_h} [{tipo}] dif={dif} ssim={ssim}")
-        return {"tipo": tipo, "dif": dif, "ssim": ssim, "suspeita": suspeita,
+        return {"tipo": tipo, "freya": decisao, "dif": dif, "ssim": ssim, "suspeita": suspeita,
                 "tamanho": (alvo_w, alvo_h)}
 
     def aplicar_gfpgan(self, imagem, nome):
@@ -566,7 +684,7 @@ def config_padrao():
     return {"resolucao": "4K (3840)", "custom": 3840,
             "orientacao": ORIENTACOES[0], "preenchimento": PREENCHIMENTOS[0],
             "modelo": MODELOS_UI[0], "formato": "JPG", "gfpgan": False,
-            "entrada": "", "saida": "", "tema": "Neon Espacial Orion"}
+            "entrada": "", "saida": "", "tema": "Neon Espacial Orion", "freya": True}
 
 def carregar_config():
     cfg = config_padrao()
@@ -4575,6 +4693,207 @@ OdUg39dczwLo5MbtduZWEq/Owu4U7Zm5hCQHWtoyOPssK9MlA5IJhtIn218dO8MT8akTR7Vrkcxl
 sSTS9kN3f2L21CJGSrvW3G3p8++PcketGJRMUo1vWvv5cshb/vz/AkJd06nQXlriAAAAAElFTkSu
 QmCC""")
 
+# Avatar da Freya (96x96), embutido base64: arquivo unico continua.
+FREYA_B64 = ("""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
+sUT43mxm/w90bMyt9qZnBQAAAABJRU5ErkJggg==""")
+
 def aplicar_icone(root):
     """Icone Orion na janela, barra de tarefas e bandeja."""
     import base64, tempfile
@@ -4921,6 +5240,75 @@ def gui():
           lambda: var_saida.set(filedialog.askdirectory() or var_saida.get())
           ).grid(row=0, column=2, padx=(8, 0))
 
+
+    # ---------- Freya: modo automático com foto ----------
+    frm_freya = cartao(corpo, "FREYA  —  MODO AUTOMÁTICO")
+    var_freya = tk.BooleanVar(value=bool(cfg.get("freya", True)))
+    linha_freya = tk.Frame(frm_freya, bg=COR["cartao"])
+    linha_freya.pack(fill="x")
+    try:
+        freya_img = tk.PhotoImage(data=FREYA_B64)
+    except Exception:
+        freya_img = None
+    if freya_img is not None:
+        lbl_avatar = tk.Label(linha_freya, image=freya_img, bg=COR["cartao"],
+                              highlightbackground=COR["borda"],
+                              highlightthickness=1)
+        lbl_avatar.image = freya_img  # segura a referência
+        lbl_avatar.pack(side="left", padx=(0, 14))
+    textos_freya = tk.Frame(linha_freya, bg=COR["cartao"])
+    textos_freya.pack(side="left", fill="x", expand=True)
+    rotulo(textos_freya, "Freya no controle", ("Segoe UI", 13, "bold"),
+           bg=COR["cartao"]).pack(anchor="w")
+    rotulo(textos_freya,
+           "Analiso cada foto (anime ou foto real, tamanho, proporção e "
+           "ruído) e escolho modelo, resolução, orientação e ajustes. "
+           "Desligue para mandar você nas opções abaixo.",
+           ("Segoe UI", 9), "suave", bg=COR["cartao"], wraplength=430,
+           justify="left").pack(anchor="w")
+    lbl_decisao = rotulo(textos_freya, "", ("Segoe UI", 9, "bold"), "acento",
+                         bg=COR["cartao"], wraplength=430, justify="left")
+    lbl_decisao.pack(anchor="w", pady=(4, 0))
+    def atualizar_freya(*_a):
+        if var_freya.get():
+            lbl_decisao.configure(
+                text="Modo Automático Freya LIGADO — decisões foto a foto, "
+                     "mostradas aqui e no registro.")
+        else:
+            lbl_decisao.configure(
+                text="Modo Automático Freya desligado — valem as opções "
+                     "manuais abaixo.")
+        try:
+            ler_cfg()
+        except Exception:
+            pass
+    def analisar_primeira():
+        itens = importar_entradas(fila_entradas)["itens"] if fila_entradas else []
+        if not itens:
+            lbl_decisao.configure(
+                text="Importe fotos primeiro; aí eu analiso a primeira da fila.")
+            return
+        def trabalho():
+            try:
+                garantir_pillow(log)
+                d = decidir_freya(itens[0][0], ler_cfg())
+                texto = texto_decisao_freya(itens[0][0].name, d)
+                log(texto)
+                root.after(0, lambda: lbl_decisao.configure(text=texto))
+            except Exception as e:
+                root.after(0, lambda e=e: lbl_decisao.configure(
+                    text=f"Não consegui analisar: {e}"))
+        threading.Thread(target=trabalho, daemon=True).start()
+    coluna_freya = tk.Frame(linha_freya, bg=COR["cartao"])
+    coluna_freya.pack(side="right", padx=(14, 0))
+    tk.Checkbutton(coluna_freya, text="Automático Freya", variable=var_freya,
+                   command=atualizar_freya, bg=COR["cartao"], fg=COR["texto"],
+                   activebackground=COR["cartao"],
+                   activeforeground=COR["texto"], selectcolor=COR["selecao"],
+                   font=("Segoe UI", 11, "bold")).pack(anchor="e")
+    botao(coluna_freya, "Analisar 1ª foto da fila", analisar_primeira,
+          fundo="roxo").pack(anchor="e", pady=(8, 0))
+
     # ---------- 2) como ampliar ----------
     frm2 = cartao(corpo, "2)  COMO AMPLIAR  (vale para o lote inteiro)")
     var_res = tk.StringVar(value=cfg["resolucao"]); var_custom = tk.StringVar(value=str(cfg["custom"]))
@@ -4979,8 +5367,12 @@ def gui():
              "orientacao": var_ori.get(), "preenchimento": var_preen.get(),
              "modelo": var_mod.get(), "formato": var_fmt.get(), "gfpgan": var_gfp.get(),
              "entrada": var_entrada.get(), "saida": var_saida.get(),
-             "tema": var_tema.get()}
+             "tema": var_tema.get(), "freya": var_freya.get()}
         salvar_config(c); return c
+    lbl_decisao.configure(text=(
+        "Modo Automático Freya LIGADO — decisões foto a foto, mostradas "
+        "aqui e no registro." if var_freya.get() else
+        "Modo Automático Freya desligado — valem as opções manuais abaixo."))
 
     # ---------- progresso + acoes ----------
     frm3 = cartao(corpo, "3)  AMPLIAR")
@@ -5246,7 +5638,7 @@ def gui():
            "Motores ainda não instalados: clique em \"Instalar motores\" "
            "e aguarde o aviso de conclusão.")
         + f" Pillow: {'ok' if pillow() else 'será instalado na primeira vez'}.")
-    log("Automático detecta sozinho se cada foto é anime ou foto real. Originais nunca são mexidos.")
+    log("Freya no controle: " + ("modo automático ligado, decisões foto a foto no registro." if var_freya.get() else "modo automático desligado, opções manuais valem.") + " Originais nunca são mexidos.")
     drenar()
     if os.environ.get("ORION_TESTE_INSTALAR"):
         root.after(300, acao_instalar)
@@ -5286,6 +5678,10 @@ def main():
     ap.add_argument("--modelo", default=MODELOS_UI[0], choices=MODELOS_UI)
     ap.add_argument("--formato", default="JPG", choices=["JPG", "PNG"])
     ap.add_argument("--gfpgan", action="store_true", help="restaurar rosto (só foto real)")
+    ap.add_argument("--freya", action="store_true", default=True,
+                    help="modo automático Freya (padrão): decide foto a foto")
+    ap.add_argument("--sem-freya", dest="freya", action="store_false",
+                    help="desliga a Freya e usa as opções manuais")
     ap.add_argument("--detectar", metavar="FOTO", help="só detecta anime x foto e sai")
     args = ap.parse_args()
     if args.ajuda:
@@ -5322,7 +5718,7 @@ def main():
         cfg = config_padrao()
         cfg.update(resolucao=args.resolucao, custom=args.custom, orientacao=args.orientacao,
                    preenchimento=args.preenchimento, modelo=args.modelo,
-                   formato=args.formato, gfpgan=args.gfpgan)
+                   formato=args.formato, gfpgan=args.gfpgan, freya=args.freya)
         cfg["tema"] = carregar_config().get("tema", cfg["tema"])
         salvar_config({**cfg, "entrada": args.entrada[0], "saida": args.saida})
         Processador(cfg, log).rodar_lote(args.entrada, args.saida)
