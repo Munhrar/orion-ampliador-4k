@@ -3,6 +3,7 @@ motores/
 
 # Configuracao local e estado do lote
 orion-ampliador-config.json
+orion-freya-instalacao.json
 .orion-estado.json
 relatorio-revisao.csv
 previa/

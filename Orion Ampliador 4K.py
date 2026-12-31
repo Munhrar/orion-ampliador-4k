@@ -5,13 +5,16 @@ Orion Ampliador 4K — ampliação de imagens com IA, 100% local.
 Código original nosso. Motores abertos baixados das fontes oficiais:
   - Real-ESRGAN (xinntao, BSD-3): anime + foto, via ncnn/Vulkan na GPU.
   - GFPGAN (TencentARC, Apache-2.0): restaurador de rosto opcional (PyTorch).
-Sem telemetria, sem upload. Suas fotos nunca saem do seu PC.
+Sem telemetria. Suas fotos nunca saem do seu PC: a ampliação é 100%
+local. Opcional e DESLIGADO por padrão, o "Conselho da Freya na nuvem"
+(v1.4) só envia texto curto (contagens/relatório/erro) quando a pessoa
+liga a opção e clica — nunca a foto, sem conta e sem chave.
 """
-import argparse, csv, hashlib, json, math, os, platform, queue, shutil
+import argparse, csv, hashlib, json, math, os, platform, queue, re, shutil
 import subprocess, sys, threading, time, urllib.request, warnings, zipfile
 from pathlib import Path
 
-VERSAO = "28/12/2026 10:50"
+VERSAO = "1.4"
 APP_NOME = "Orion Ampliador 4K"
 # No .exe (PyInstaller) os motores/config ficam ao lado do executavel,
 # nao na pasta temporaria de extracao.
@@ -20,6 +23,24 @@ BASE = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
 MOTORES = BASE / "motores"
 MODELOS_PYTORCH = MOTORES / "modelos-pytorch"
 CONFIG_ARQ = BASE / "orion-ampliador-config.json"
+# Conselho da Freya na nuvem (v1.4): módulo ao lado do programa, só texto,
+# desligado por padrão. Import protegido: se o módulo faltar ou falhar,
+# o programa abre e amplia normalmente, só sem o conselho.
+try:
+    import freya_nuvem_ampliador as freya_nuvem
+except Exception:
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import freya_nuvem_ampliador as freya_nuvem
+    except Exception:
+        freya_nuvem = None
+AVISO_PRIVACIDADE_NUVEM = (
+    freya_nuvem.AVISO_PRIVACIDADE if freya_nuvem is not None else
+    "Conselho da Freya na nuvem (opcional, desligado por padrão): suas "
+    "fotos nunca saem do seu computador e a ampliação continua 100% "
+    "local. Só se você ligar esta opção e clicar em um botão de conselho "
+    "é que um texto curto é enviado ao serviço do Orion. Nenhuma imagem "
+    "é enviada e você não precisa de conta nem de chave.")
 EXTENSOES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 # Subprocessos (motor ncnn, pip) nunca abrem janela de console propria.
@@ -521,6 +542,7 @@ class Processador:
         self.cfg = cfg; self.log = log; self.progresso = progresso or (lambda *a: None)
         self.pausado = threading.Event(); self.pausado.set()  # set = rodando
         self.cancelar = threading.Event()
+        self.ultimo_erro = ""  # só a mensagem, sem nome/caminho de foto
 
     def assinatura(self):
         c = self.cfg
@@ -576,12 +598,14 @@ class Processador:
                     self.log(f"  ⚠ marcada para revisão: {relativo} (dif={info['dif']} ssim={info['ssim']})")
             except Exception as e:
                 erros += 1
+                self.ultimo_erro = str(e)
                 self.log(f"  ✗ erro em {relativo}: {e}")
             self.progresso(i, total, str(relativo))
         self.log(f"Fim: {feitas} ampliada(s), {puladas} pulada(s) (já feitas), "
                  f"{suspeitas} para revisar, {erros} erro(s), de {total}.")
         return {"feitas": feitas, "puladas": puladas, "suspeitas": suspeitas,
-                "erros": erros, "total": total}
+                "erros": erros, "total": total,
+                "ultimo_erro": self.ultimo_erro}
 
     def processar_uma(self, origem, destino):
         pil = pillow()
@@ -684,7 +708,8 @@ def config_padrao():
     return {"resolucao": "4K (3840)", "custom": 3840,
             "orientacao": ORIENTACOES[0], "preenchimento": PREENCHIMENTOS[0],
             "modelo": MODELOS_UI[0], "formato": "JPG", "gfpgan": False,
-            "entrada": "", "saida": "", "tema": "Neon Espacial Orion", "freya": True}
+            "entrada": "", "saida": "", "tema": "Neon Espacial Orion", "freya": True,
+            "freya_nuvem_conselho": False}
 
 def carregar_config():
     cfg = config_padrao()
@@ -5070,6 +5095,8 @@ def gui():
 
     fila_log = queue.Queue()
     proc_ref = {"proc": None}
+    # Último relatório/erro em texto, para o conselho opcional da nuvem.
+    estado_nuvem = {"relatorio": None, "erro": ""}
 
     def log(msg):
         fila_log.put(str(msg))
@@ -5094,7 +5121,7 @@ def gui():
     textos = tk.Frame(cab, bg=COR["fundo"]); textos.pack(side="left", fill="x", expand=True)
     rotulo(textos, APP_NOME, ("Segoe UI", 22, "bold")).pack(anchor="w")
     rotulo(textos, "IA local na sua placa de vídeo • lote sem limite • "
-                   "nada sai do seu PC", ("Segoe UI", 10), "suave",
+                   "suas fotos nunca saem do seu PC", ("Segoe UI", 10), "suave",
            wraplength=640, justify="left").pack(anchor="w")
     cab_dir = tk.Frame(cab, bg=COR["fundo"]); cab_dir.pack(side="right", anchor="n")
     rotulo(cab_dir, f"  versão {VERSAO}  ", ("Segoe UI", 9, "bold"),
@@ -5309,6 +5336,168 @@ def gui():
     botao(coluna_freya, "Analisar 1ª foto da fila", analisar_primeira,
           fundo="roxo").pack(anchor="e", pady=(8, 0))
 
+    # ---------- Freya na nuvem: só conselho em texto (opcional) ----------
+    # Separado do modo automático LOCAL acima: aqui nada amplia, nada
+    # decide foto a foto e a foto nunca sobe. Desligado por padrão; só
+    # com a opção ligada E clique é que um texto curto vai ao serviço.
+    frm_nuvem = cartao(corpo, "FREYA NA NUVEM  —  CONSELHO OPCIONAL (DESLIGADO POR PADRÃO)")
+    var_nuvem = tk.BooleanVar(
+        value=bool(cfg.get("freya_nuvem_conselho", False)))
+    rotulo(frm_nuvem, AVISO_PRIVACIDADE_NUVEM, ("Segoe UI", 9), "suave",
+           bg=COR["cartao"], wraplength=900, justify="left",
+           anchor="w").pack(fill="x", pady=(2, 8))
+    linha_nuvem = tk.Frame(frm_nuvem, bg=COR["cartao"])
+    linha_nuvem.pack(fill="x")
+    rotulo(linha_nuvem, "Destino (para o conselho de tamanho/formato):",
+           ("Segoe UI", 10, "bold"), bg=COR["cartao"]).pack(side="left",
+                                                            padx=(0, 8))
+    var_destino_nuvem = tk.StringVar(value="")
+    tk.Entry(linha_nuvem, textvariable=var_destino_nuvem, bg=COR["campo"],
+             fg=COR["campo_texto"], insertbackground=COR["campo_texto"],
+             relief="flat", bd=0, font=("Segoe UI", 10),
+             highlightthickness=1,
+             highlightbackground=COR["borda"]).pack(
+                 side="left", fill="x", expand=True, ipady=5)
+    rotulo(frm_nuvem, "Ex.: wallpaper 16:9, imprimir, postar no Instagram. "
+                      "Pode deixar vazio.",
+           ("Segoe UI", 9), "suave", bg=COR["cartao"], wraplength=900,
+           justify="left", anchor="w").pack(fill="x", pady=(4, 0))
+    lbl_nuvem = rotulo(frm_nuvem, "", ("Segoe UI", 10), "acento",
+                       bg=COR["cartao"], wraplength=900, justify="left",
+                       anchor="w")
+    lbl_nuvem.pack(fill="x", pady=(8, 0))
+    botoes_nuvem = []
+
+    def _mostrar_nuvem(texto):
+        lbl_nuvem.configure(text=texto)
+        log(texto)
+
+    def _sem_caminhos(texto):
+        # Erro pode trazer caminho pessoal: tira antes de qualquer envio.
+        texto = re.sub(r"[A-Za-z]:\\[^\s\"']+", "[caminho]", str(texto))
+        return re.sub(r"/(?:home|Users)/[^\s\"']+", "[caminho]", texto)
+
+    def pedir_conselho_nuvem(acao):
+        """Só roda com a opção ligada e sob clique; nunca envia foto."""
+        if not var_nuvem.get():
+            _mostrar_nuvem("O conselho da Freya na nuvem está desligado. "
+                           "Ligue a opção acima se quiser pedir um "
+                           "conselho. A ampliação continua normal, 100% "
+                           "no seu PC.")
+            return
+        if freya_nuvem is None:
+            _mostrar_nuvem("O conselho da Freya na nuvem não está "
+                           "disponível nesta cópia do programa (módulo "
+                           "ausente). A ampliação continua normal, 100% "
+                           "no seu PC.")
+            return
+        if acao == "relatorio":
+            rel = estado_nuvem.get("relatorio")
+            if not rel:
+                _mostrar_nuvem("Ainda não há relatório para explicar: "
+                               "amplie um lote primeiro. Nada foi "
+                               "enviado.")
+                return
+            texto = freya_nuvem.texto_contagens(
+                rel.get("feitas", 0), rel.get("puladas", 0),
+                rel.get("suspeitas", 0), rel.get("erros", 0),
+                rel.get("total", 0))
+            funcao = freya_nuvem.explicar_relatorio
+        elif acao == "erro":
+            erro = (estado_nuvem.get("erro") or "").strip()
+            if not erro:
+                _mostrar_nuvem("Nenhum erro registrado para explicar. "
+                               "Nada foi enviado.")
+                return
+            texto = "Erro no Orion Ampliador 4K: " + _sem_caminhos(erro)
+            funcao = freya_nuvem.explicar_erro_ampliador
+        else:
+            destino = var_destino_nuvem.get().strip() or \
+                "uso geral, sem destino específico"
+            try:
+                c = ler_cfg()
+                escolhas = (f"resolução escolhida {c['resolucao']}, "
+                            f"orientação {c['orientacao']}, formato "
+                            f"{c['formato']}")
+            except Exception:
+                escolhas = "escolhas atuais da tela"
+            texto = (f"Quero ampliar fotos para: {destino}. "
+                     f"No programa: {escolhas}. Qual tamanho e formato "
+                     f"você recomenda, sem pesar demais?")
+            funcao = freya_nuvem.conselho_ampliador
+        for b in botoes_nuvem:
+            b.configure(state="disabled")
+        lbl_nuvem.configure(text="Pedindo conselho à Freya na nuvem...")
+
+        def trabalho():
+            try:
+                resposta = funcao(
+                    texto, ligado=True,
+                    arquivo_id=BASE / "orion-freya-instalacao.json")
+                root.after(0, lambda: _mostrar_nuvem(
+                    "Freya na nuvem: " + resposta))
+            except Exception as e:
+                # Erro já vem em português simples do módulo; nunca trava
+                # a fila nem o lote.
+                root.after(0, lambda e=e: _mostrar_nuvem(str(e)))
+            finally:
+                root.after(0, atualizar_botoes_nuvem)
+        threading.Thread(target=trabalho, daemon=True).start()
+
+    def atualizar_botoes_nuvem(*_a):
+        estado = "normal" if var_nuvem.get() else "disabled"
+        for b in botoes_nuvem:
+            b.configure(state=estado)
+        if not var_nuvem.get():
+            lbl_nuvem.configure(
+                text="Conselho da Freya na nuvem desligado — nada sai "
+                     "do seu PC. A ampliação é 100% local.")
+
+    def alternar_nuvem():
+        if var_nuvem.get():
+            # Aviso de privacidade ao ligar, antes de qualquer envio.
+            ligou = messagebox.askokcancel(
+                "Conselho da Freya na nuvem",
+                AVISO_PRIVACIDADE_NUVEM +
+                "\n\nLigar o conselho agora? Você pode desligar "
+                "quando quiser; desligado, nada sai do seu PC.")
+            if not ligou:
+                var_nuvem.set(False)
+        atualizar_botoes_nuvem()
+        try:
+            ler_cfg()  # salva a escolha (desligado continua o padrão)
+        except Exception:
+            pass
+        log("Conselho da Freya na nuvem: " +
+            ("ligado por você (só texto, sob clique; foto nunca sobe)."
+             if var_nuvem.get() else
+             "desligado — nada sai do seu PC."))
+
+    linha_botoes_nuvem = tk.Frame(frm_nuvem, bg=COR["cartao"])
+    linha_botoes_nuvem.pack(fill="x", pady=(10, 0))
+    for c in range(4):
+        linha_botoes_nuvem.columnconfigure(c, weight=1, uniform="nuvem")
+    tk.Checkbutton(linha_botoes_nuvem,
+                   text="Conselho da Freya na nuvem (opcional)",
+                   variable=var_nuvem, command=alternar_nuvem,
+                   bg=COR["cartao"], fg=COR["texto"],
+                   activebackground=COR["cartao"],
+                   activeforeground=COR["texto"],
+                   selectcolor=COR["selecao"],
+                   font=("Segoe UI", 11, "bold"), wraplength=260,
+                   justify="left", anchor="w").grid(
+                       row=0, column=0, sticky="ew", padx=(0, 6))
+    for coluna, (rotulo_botao, acao) in enumerate((
+            ("Explicar o relatório", "relatorio"),
+            ("Pedir conselho de tamanho/formato", "conselho"),
+            ("Explicar este erro", "erro")), start=1):
+        b = botao(linha_botoes_nuvem, rotulo_botao,
+                  lambda a=acao: pedir_conselho_nuvem(a), fundo="roxo")
+        b.configure(wraplength=205)  # texto inteiro, sem cortar nas bordas
+        b.grid(row=0, column=coluna, sticky="ew", padx=3)
+        botoes_nuvem.append(b)
+    atualizar_botoes_nuvem()
+
     # ---------- 2) como ampliar ----------
     frm2 = cartao(corpo, "2)  COMO AMPLIAR  (vale para o lote inteiro)")
     var_res = tk.StringVar(value=cfg["resolucao"]); var_custom = tk.StringVar(value=str(cfg["custom"]))
@@ -5367,7 +5556,8 @@ def gui():
              "orientacao": var_ori.get(), "preenchimento": var_preen.get(),
              "modelo": var_mod.get(), "formato": var_fmt.get(), "gfpgan": var_gfp.get(),
              "entrada": var_entrada.get(), "saida": var_saida.get(),
-             "tema": var_tema.get(), "freya": var_freya.get()}
+             "tema": var_tema.get(), "freya": var_freya.get(),
+             "freya_nuvem_conselho": var_nuvem.get()}
         salvar_config(c); return c
     lbl_decisao.configure(text=(
         "Modo Automático Freya LIGADO — decisões foto a foto, mostradas "
@@ -5485,9 +5675,11 @@ def gui():
                 saida = Path(var_saida.get() or (BASE / "previa")); saida.mkdir(parents=True, exist_ok=True)
                 destino = saida / (Path(arq).stem + "-previa.jpg")
                 Processador(ler_cfg(), log).processar_uma(Path(arq), destino)
+                estado_nuvem["erro"] = ""
                 log(f"Prévia salva em {destino}. Abra para comparar antes/depois.")
                 mostrar_previa(Path(arq), destino)
             except Exception as e:
+                estado_nuvem["erro"] = str(e)
                 log(f"Erro na prévia: {e}")
         em_thread(trabalho)
     def mostrar_previa(antes, depois):
@@ -5522,8 +5714,12 @@ def gui():
                     log("Primeira vez: instalando motores..."); instalar_com_aviso(popup_final=False)
                 proc = Processador(ler_cfg(), log, progresso)
                 proc_ref["proc"] = proc
-                proc.rodar_lote(entradas, var_saida.get())
+                estado_nuvem["relatorio"] = proc.rodar_lote(
+                    entradas, var_saida.get())
+                estado_nuvem["erro"] = \
+                    estado_nuvem["relatorio"].get("ultimo_erro", "")
             except Exception as e:
+                estado_nuvem["erro"] = str(e)
                 log(f"Erro: {e}")
         em_thread(trabalho)
     def acao_pausar():
@@ -5639,6 +5835,7 @@ def gui():
            "e aguarde o aviso de conclusão.")
         + f" Pillow: {'ok' if pillow() else 'será instalado na primeira vez'}.")
     log("Freya no controle: " + ("modo automático ligado, decisões foto a foto no registro." if var_freya.get() else "modo automático desligado, opções manuais valem.") + " Originais nunca são mexidos.")
+    log("Conselho da Freya na nuvem: " + ("ligado (só texto, sob clique; foto nunca sobe)." if var_nuvem.get() else "desligado por padrão — nada sai do seu PC."))
     drenar()
     if os.environ.get("ORION_TESTE_INSTALAR"):
         root.after(300, acao_instalar)
@@ -5719,7 +5916,10 @@ def main():
         cfg.update(resolucao=args.resolucao, custom=args.custom, orientacao=args.orientacao,
                    preenchimento=args.preenchimento, modelo=args.modelo,
                    formato=args.formato, gfpgan=args.gfpgan, freya=args.freya)
-        cfg["tema"] = carregar_config().get("tema", cfg["tema"])
+        salvo = carregar_config()
+        cfg["tema"] = salvo.get("tema", cfg["tema"])
+        cfg["freya_nuvem_conselho"] = bool(
+            salvo.get("freya_nuvem_conselho", False))
         salvar_config({**cfg, "entrada": args.entrada[0], "saida": args.saida})
         Processador(cfg, log).rodar_lote(args.entrada, args.saida)
         return 0

@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - "Orion Ampliador 4K.py"
+      - "freya_nuvem_ampliador.py"
       - "logo.png"
       - ".github/workflows/build-macos.yml"
 
@@ -31,7 +32,7 @@ jobs:
           python -c "from PIL import Image; im = Image.open('logo.png').convert('RGBA'); im = im.resize((1024, 1024)); im.save('logo.icns')"
 
       - name: Conferir sintaxe
-        run: python -m py_compile "Orion Ampliador 4K.py"
+        run: python -m py_compile "Orion Ampliador 4K.py" freya_nuvem_ampliador.py
 
       - name: Compilar aplicativo
         run: >

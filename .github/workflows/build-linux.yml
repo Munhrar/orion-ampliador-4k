@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - "Orion Ampliador 4K.py"
+      - "freya_nuvem_ampliador.py"
       - "logo.png"
       - ".github/workflows/build-linux.yml"
 
@@ -30,7 +31,7 @@ jobs:
           python -m pip install --upgrade pyinstaller pillow
 
       - name: Conferir sintaxe
-        run: python -m py_compile "Orion Ampliador 4K.py"
+        run: python -m py_compile "Orion Ampliador 4K.py" freya_nuvem_ampliador.py
 
       - name: Compilar executavel
         run: >

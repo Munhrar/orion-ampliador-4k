@@ -2,8 +2,12 @@
   <img src="banner.png" alt="Orion Ampliador 4K — Amplie suas fotos com IA local, lote sem limite, até 8K" width="100%">
 </p>
 
-Ampliação de imagens com IA, **100% local no seu PC**. Sem limite de fotos,
-sem telemetria, sem upload: suas fotos nunca saem do computador.
+Ampliação de imagens com IA, **100% local no seu PC**. Sem limite de fotos
+e sem telemetria: suas fotos nunca saem do computador.
+
+**Versão atual: v1.4** — com o **Conselho da Freya na nuvem** (opcional e
+desligado por padrão): conselho em texto, automático e gratuito, sem conta
+e sem chave. A foto nunca sobe; veja a seção própria abaixo.
 
 Feito para lotes grandes (centenas ou milhares de imagens): importa a pasta
 inteira com todas as subpastas, detecta sozinho se cada foto é anime/desenho
@@ -31,18 +35,53 @@ resultado contra o original para marcar possíveis distorções.
 - **Prévia antes/depois** de 1 foto antes de soltar o lote inteiro.
 - Roda leve na GPU via **ncnn/Vulkan** (testado numa RTX 2060 de 6 GB:
   ~0,8 GB de VRAM, PC livre para usar enquanto converte).
+- **Automático Freya (local)**: analisa cada foto no seu PC e escolhe
+  modelo, resolução, orientação e ajustes, foto a foto, com a decisão
+  mostrada no registro. Desligável a qualquer momento.
+- **Conselho da Freya na nuvem (opcional, desligado por padrão)**: só
+  conselho em texto — explicar o relatório do lote, recomendar
+  tamanho/formato pelo destino e traduzir um erro em passo a passo.
+  Automático e gratuito, **sem conta, sem chave e sem configurar nada**;
+  a ampliação continua 100% local e a foto nunca é enviada.
+
+## Conselho da Freya na nuvem (opcional, v1.4)
+
+É um conselho em texto, separado do Automático Freya local. Ele **não
+amplia, não decide modelo/resolução por você e não toca no lote** — a
+ampliação segue 100% local, na sua placa de vídeo.
+
+- **Desligado por padrão.** Sem você ligar a opção
+  "Conselho da Freya na nuvem (opcional)" e clicar em um botão, nenhuma
+  chamada de rede acontece. Ao ligar, o programa mostra o aviso de
+  privacidade antes de qualquer envio.
+- **Sua foto nunca sobe.** O que pode ir, só sob clique, é um texto
+  curto: as contagens do lote (feitas/puladas/suspeitas/erros, sem nome
+  de arquivo), o destino que você digitar (ex.: "wallpaper 16:9") com as
+  escolhas da tela, ou a mensagem de erro sem caminhos pessoais.
+- **Automático e gratuito, sem chave**: você não cria conta, não cola
+  chave e não configura nada — o serviço do Orion guarda as chaves no
+  servidor. Vai apenas um identificador anônimo de instalação, gerado no
+  seu aparelho, para contar o limite gratuito por instalação. O texto
+  enviado não fica guardado no serviço.
+- **Limites honestos**: é um serviço gratuito, então há limite de
+  pedidos por dia por instalação e ele pode estar indisponível ou
+  demorar; o conselho é uma sugestão e pode errar. Se falhar, o programa
+  avisa em português simples e a ampliação continua normal, sem a nuvem.
+  Desligando a opção, nada sai do seu PC.
 
 ## Como usar
 
-### Opção 1 — executável Windows (sem instalar Python)
+### Opção 1 — pacote pronto (sem instalar Python)
 
-Baixe o `Orion Ampliador 4K.exe` gerado pelo GitHub Actions
-(aba **Actions** → última execução de *Build Windows* → artifact
-`orion-ampliador-4k-windows`).
+Na página de **Releases**, baixe o pacote do seu sistema da v1.4
+(`Orion-Ampliador-4K-Windows.zip`, `Orion-Ampliador-4K-macOS.zip` ou
+`Orion-Ampliador-4K-Linux.zip`), descompacte e abra o programa. O ícone é
+o emblema Orion padrão, o mesmo de todos os aplicativos Orion.
 
 ### Opção 2 — Python
 
-Requer Python 3.10+:
+Requer Python 3.10+. Mantenha os dois arquivos juntos na mesma pasta
+(`Orion Ampliador 4K.py` e `freya_nuvem_ampliador.py`):
 
 ```bash
 python "Orion Ampliador 4K.py"
@@ -84,13 +123,16 @@ ela adivinha o que provavelmente estava ali. Erro zero não existe em nenhum
 programa: foto muito pequena ou borrada pode ganhar detalhe falso e texto
 pode sair deformado. Por isso existem a prévia antes/depois e o relatório
 de revisão. E 8K a partir de foto pequena só pesa no disco: para lote
-grande, 4K é o ponto certo.
+grande, 4K é o ponto certo. O conselho da Freya na nuvem também não é
+infalível: é sugestão em texto, com limite gratuito diário, e pode estar
+indisponível — ele nunca substitui a prévia nem a sua conferência.
 
 ## Requisitos
 
 - Windows 10/11 (Linux/macOS também funcionam via Python)
 - Placa de vídeo com Vulkan (RTX 2060 ou similar serve bem)
-- Internet só na primeira instalação dos motores
+- Internet na primeira instalação dos motores; depois, só se você ligar
+  o conselho opcional da Freya na nuvem e clicar em um botão dele
 - Python 3.10+ apenas se for rodar pelo código-fonte
 
 ## Licença
